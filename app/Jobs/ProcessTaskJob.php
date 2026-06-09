@@ -12,12 +12,14 @@ use App\Services\Claude\ClaudeCredentials;
 use App\Services\Docker\DockerRunner;
 use App\Services\Docker\DockerRunSpec;
 use App\Services\Git\ReferenceRepoManager;
+use App\Services\GitHub\GitHubService;
 use App\Services\Task\CoderPromptBuilder;
 use App\Services\Task\ContainerSpecFactory;
 use App\Services\Workspace\WorkspaceManager;
 use App\Support\TaskStateMachine;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -26,12 +28,14 @@ use Throwable;
 /**
  * タスク実行パイプラインのオーケストレータ。
  *
- * Phase 2: 準備コンテナ（clone --local → branch → install）
- *          → 実装コンテナ（claude で修正・test/lint・commit・pr.md）
- *          → Worker が新規 commit の実在を検証。
- * Phase 3: push と GitHub API での PR 作成（未実装）。
+ * 1. 参照リポジトリ同期 → ホストで clone --local + ブランチ作成
+ * 2. 準備コンテナ（composer/npm install）
+ * 3. 実装コンテナ（claude で修正・test/lint・commit・pr.md）
+ * 4. Worker が新規 commit の実在を検証
+ * 5. GitHub へ push → API で PR 作成（トークンあり & GitHub URL のときのみ）
  *
  * config('hermes.execute_tasks') が false の場合は何もしない。
+ * 失敗時はエラーログをプロンプトに追記して最大 max_retries 回まで再投入する。
  */
 class ProcessTaskJob implements ShouldQueue
 {
@@ -64,6 +68,7 @@ class ProcessTaskJob implements ShouldQueue
         CoderPromptBuilder $coderPrompt,
         DockerRunner $runner,
         ClaudeCredentials $credentials,
+        GitHubService $github,
         TaskStateMachine $sm,
     ): void {
         if (! config('hermes.execute_tasks')) {
@@ -114,10 +119,35 @@ class ProcessTaskJob implements ShouldQueue
                 throw new RuntimeException('新規 commit がありません（実装が完了していない可能性）。');
             }
 
-            // 7. 完了（Phase 2 はローカル commit まで。push/PR は Phase 3）
-            $sm->transition($this->task, TaskStatus::Completed, ['branch_name' => $branch]);
             $this->log(LogStream::System, "commit 確認: {$headSha} / branch {$branch}");
-            $this->hermesMessage("✅ ローカルで修正・commit まで完了しました（branch: {$branch}）。push と PR 作成は Phase 3 で対応します。");
+
+            // 7. push + PR 作成（トークンあり & GitHub URL のときのみ）
+            if ($github->supports($this->task->repository)) {
+                [$prTitle, $prBody] = $this->parsePrMarkdown($workspace->readPrMarkdown($this->task));
+
+                $this->log(LogStream::System, "git push: {$branch}");
+                $github->push($this->task, $work, $branch);
+
+                $pr = $github->createPullRequest(
+                    $this->task->repository,
+                    $prTitle ?? $this->task->title,
+                    $prBody ?? '',
+                    $branch,
+                    $this->task->repository->default_branch,
+                );
+
+                $sm->transition($this->task, TaskStatus::Completed, [
+                    'branch_name' => $branch,
+                    'pr_number' => $pr['number'],
+                    'pr_url' => $pr['url'],
+                ]);
+                $this->log(LogStream::System, "PR 作成: #{$pr['number']} {$pr['url']}");
+                $this->hermesMessage("✅ PR を作成しました PR #{$pr['number']}\n{$pr['url']}");
+            } else {
+                // トークン未設定 / 非 GitHub: ローカル commit までで完了
+                $sm->transition($this->task, TaskStatus::Completed, ['branch_name' => $branch]);
+                $this->hermesMessage("✅ ローカルで修正・commit まで完了しました（branch: {$branch}）。GitHub トークン未設定のため push/PR はスキップしました。");
+            }
         } catch (Throwable $e) {
             $this->handleFailure($sm, $e);
         }
@@ -131,13 +161,37 @@ class ProcessTaskJob implements ShouldQueue
         $this->log(LogStream::System, "{$label}コンテナ開始: {$spec->name}");
         $this->task->update(['container_id' => $spec->name]);
 
-        $result = $runner->runStreaming($spec, function (string $type, string $chunk) {
-            $this->log($type === 'out' ? LogStream::Stdout : LogStream::Stderr, $chunk);
-        });
+        try {
+            $result = $runner->runStreaming($spec, function (string $type, string $chunk) {
+                $this->log($type === 'out' ? LogStream::Stdout : LogStream::Stderr, $chunk);
+            });
+        } catch (ProcessTimedOutException $e) {
+            // タイムアウト: コンテナを強制停止してから失敗扱い（→リトライ）
+            $runner->kill($spec->name);
+            throw new RuntimeException("{$label}コンテナがタイムアウトしました ({$spec->timeout}秒)");
+        }
 
         if ($result->failed()) {
             throw new RuntimeException("{$label}コンテナが失敗しました (exit {$result->exitCode})");
         }
+    }
+
+    /**
+     * pr.md を「1行目=タイトル / 空行 / 以降=本文」として分解する。
+     *
+     * @return array{0: ?string, 1: ?string} [title, body]
+     */
+    private function parsePrMarkdown(?string $markdown): array
+    {
+        if ($markdown === null || trim($markdown) === '') {
+            return [null, null];
+        }
+
+        $lines = preg_split('/\r\n|\r|\n/', trim($markdown));
+        $title = ltrim(array_shift($lines), "# \t");
+        $body = ltrim(implode("\n", $lines));
+
+        return [$title !== '' ? $title : null, $body !== '' ? $body : null];
     }
 
     /**

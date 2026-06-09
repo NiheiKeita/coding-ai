@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\RepositoryController;
+use App\Http\Controllers\WatchController;
 use Illuminate\Support\Facades\Route;
 
 Route::inertia('/', 'welcome')->name('home');
@@ -14,6 +15,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::post('chat', [ChatController::class, 'store'])->name('chat.store');
     Route::get('chat/{conversation}', [ChatController::class, 'index'])->name('chat.show');
     Route::post('chat/{conversation}/messages', [ChatController::class, 'message'])->name('chat.message');
+
+    // ウォッチ（稼働状況ライブ表示）
+    Route::get('watch', [WatchController::class, 'index'])->name('watch.index');
 
     // リポジトリ管理
     Route::get('repositories', [RepositoryController::class, 'index'])->name('repositories.index');

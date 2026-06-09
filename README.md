@@ -4,10 +4,11 @@
 使い捨て Docker コンテナで Claude Code を動かしてコード修正・テスト・PR 作成まで自動化する
 オーケストレーションシステム。
 
-> **現在の実装状況: Phase 1 + Phase 2（実機確認済み）**
-> チャット → 判断役による依頼分解 → タスク生成 → **準備/実装コンテナでローカル修正・commit** までが動作する。
-> push・PR 作成・ウォッチページは Phase 3 で実装予定（未実装）。
+> **現在の実装状況: Phase 1〜3（MVP 一通り・実機確認済み）**
+> チャット → 判断役による依頼分解 → 準備/実装コンテナでローカル修正・commit
+> → **GitHub へ push → PR 作成** → **ウォッチページでライブ表示**、までが動作する。
 > タスク実行（コンテナ起動）は `HERMES_EXECUTE_TASKS=true` で有効化する。
+> push/PR は `HERMES_GITHUB_TOKEN` 設定時のみ実行（未設定ならローカル commit で完了）。
 
 ---
 
@@ -15,7 +16,7 @@
 
 | コンポーネント | 役割 | トークン |
 |---|---|---|
-| **Worker**（Laravel 本体） | チャット受付・参照リポジトリ同期・clone --local/ブランチ作成・コンテナ起動・状態管理・commit 検証・push/PR（Phase 3） | GitHub/composer/npm を保持 |
+| **Worker**（Laravel 本体） | チャット受付・参照リポジトリ同期・clone --local/ブランチ作成・コンテナ起動・状態管理・commit 検証・push・GitHub API で PR 作成 | GitHub/composer/npm を保持 |
 | **判断役 / Planner**（使い捨てコンテナ） | 依頼をタスク配列(JSON)に分解 | GitHub等なし（Anthropic API へは通信） |
 | **準備 / Prepare**（使い捨てコンテナ） | composer/npm install | あり（install 用） |
 | **実装役 / Coder**（使い捨てコンテナ） | コード修正・test/lint・commit・pr.md 書き出し | GitHub等なし（Anthropic API へは通信） |
@@ -96,6 +97,7 @@ php artisan queue:work
 
 ブラウザで http://localhost:8000 を開き、`test@example.com` でログイン。
 左メニューの **Chat** から依頼を送ると、判断役がタスクに分解する。
+**Watch** で各タスクの状態とログをライブ表示（5秒ポーリング）、PR 作成後は PR リンクも表示される。
 **Repositories** で対象リポジトリ（name / git_url / description）を登録・編集できる。
 `description` は判断役がどのリポジトリへ振り分けるかの判断に使われるため、丁寧に書くこと。
 
@@ -115,11 +117,17 @@ npm run types:check
 「app-server と frontend の型を Swagger に合わせて直して、admin-web に CSV 出力も追加して」
 と送ると、3 リポジトリ向けの 3 タスクに分解され、タスク一覧に表示される。
 
-実行まで通す（Phase 2）: `.env` に `HERMES_EXECUTE_TASKS=true` を設定し、`./docker/build.sh`
+実行まで通す: `.env` に `HERMES_EXECUTE_TASKS=true` を設定し、`./docker/build.sh`
 でイメージを用意のうえ `php artisan queue:work` を起動する。タスクごとに
 参照リポジトリ同期 → `clone --local`＋ブランチ作成 → 準備コンテナ(install) →
-実装コンテナ(claude が修正・test・commit・`pr.md`) → Worker が新規 commit を検証、まで自動で進む。
-作業フォルダは `storage/app/work/{taskId}` に残る（push と PR 作成は Phase 3）。
+実装コンテナ(claude が修正・test・commit・`pr.md`) → Worker が新規 commit を検証 →
+（`HERMES_GITHUB_TOKEN` 設定時）GitHub へ push → PR 作成、まで自動で進む。
+作業フォルダは `storage/app/work/{taskId}` に残る。進捗は **Watch** ページで確認できる。
+
+push/PR を実際に行うには `HERMES_GITHUB_TOKEN`（repo 権限の PAT）を設定し、対象リポジトリの
+`git_url` を GitHub（`git@github.com:owner/repo.git` 等）にすること。main へのマージ防止は
+GitHub のブランチ保護に委ねる。タイムアウトしたコンテナは強制停止し、失敗タスクは
+エラーログをプロンプトに追記して最大 `HERMES_MAX_RETRIES` 回まで自動リトライする。
 
 ---
 
@@ -153,12 +161,13 @@ app/Services/Docker/   DockerRunner, DockerRunSpec, Mount, ContainerResult
 app/Services/Planner/  PlannerService, PlannerPromptBuilder, PlannedTask
 app/Services/Claude/   ClaudeCredentials（mac=Keychain / Linux=ファイル）
 app/Services/Git/      ReferenceRepoManager（/repos の sync）
+app/Services/GitHub/   GitHubService（push・PR 作成・git_url パース）
 app/Services/Workspace/ WorkspaceManager（clone --local・branch・commit 検証）
 app/Services/Task/     ContainerSpecFactory, CoderPromptBuilder
 app/Jobs/              RunPlannerJob, ProcessTaskJob, Middleware/LimitTaskConcurrency
-app/Http/Controllers/  ChatController, RepositoryController
+app/Http/Controllers/  ChatController, WatchController, RepositoryController
 app/Support/           TaskStateMachine
-resources/js/pages/    chat/index.tsx, repositories/index.tsx
+resources/js/pages/    chat/index.tsx, watch/index.tsx, repositories/index.tsx
 docker/                base/, planner/, prepare/, coder/, build.sh
 docs/                  implementation-plan.md（計画書）
 ```
@@ -169,7 +178,8 @@ docs/                  implementation-plan.md（計画書）
 
 - **Phase 1（実装済み）**: チャット・判断役による分解・タスク生成・UI 表示
 - **Phase 2（実装済み）**: 参照リポジトリ同期・clone --local/ブランチ作成・準備コンテナ(install)・実装コンテナ(claude で修正/test/commit/pr.md)・commit 検証・同時実行上限・自動リトライ
-- **Phase 3（未実装）**: Worker による push・GitHub API での PR 作成・ウォッチページ・タイムアウト
+- **Phase 3（実装済み）**: Worker による push・GitHub API での PR 作成・ウォッチページ（ライブ表示）・コンテナタイムアウト処理
+- **今後**: PR レビュー対応（追いコミット）・判断役の承認フロー/学習メモリ・SSE/WebSocket 化・Slack/Teams 通知・AI コンテナのネットワーク絞り込み・GitHub App 化 ほか（[docs/implementation-plan.md](docs/implementation-plan.md) 参照）
 
 > 本番想定は WSL。開発は macOS でも可（Docker/PHP/Node が動けば同様に動作する）。
 > 詳細な設計は [docs/implementation-plan.md](docs/implementation-plan.md) を参照。

@@ -5,6 +5,7 @@ namespace App\Providers;
 use App\Services\Claude\ClaudeCredentials;
 use App\Services\Docker\DockerRunner;
 use App\Services\Git\ReferenceRepoManager;
+use App\Services\GitHub\GitHubService;
 use App\Services\Planner\PlannerPromptBuilder;
 use App\Services\Workspace\WorkspaceManager;
 use Carbon\CarbonImmutable;
@@ -40,6 +41,10 @@ class AppServiceProvider extends ServiceProvider
 
         $this->app->singleton(WorkspaceManager::class, fn () => new WorkspaceManager(
             workPath: config('hermes.paths.work'),
+        ));
+
+        $this->app->singleton(GitHubService::class, fn () => new GitHubService(
+            token: config('hermes.tokens.github'),
         ));
     }
 
