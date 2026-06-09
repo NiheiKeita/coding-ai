@@ -4,6 +4,7 @@ namespace App\Services\Planner;
 
 use App\Enums\MessageRole;
 use App\Enums\TaskStatus;
+use App\Jobs\ProcessTaskJob;
 use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\Repository;
@@ -62,11 +63,15 @@ class PlannerService
             File::deleteDirectory($inputDir);
         }
 
-        if ($planned === null || $planned->isEmpty()) {
-            return $this->fallback($conversation, $request, $batchId, $repositories);
-        }
+        $tasks = ($planned === null || $planned->isEmpty())
+            ? $this->fallback($conversation, $request, $batchId, $repositories)
+            : $this->persist($conversation, $batchId, $planned, $repositories);
 
-        return $this->persist($conversation, $batchId, $planned, $repositories);
+        // 生成した各タスクを実行パイプラインへ投入する
+        // （execute_tasks=false の場合 ProcessTaskJob 側でスキップされる）
+        $tasks->each(fn (Task $task) => ProcessTaskJob::dispatch($task));
+
+        return $tasks;
     }
 
     /**

@@ -4,9 +4,10 @@
 使い捨て Docker コンテナで Claude Code を動かしてコード修正・テスト・PR 作成まで自動化する
 オーケストレーションシステム。
 
-> **現在の実装状況: Phase 1（縦割り MVP の第1スライス）**
-> チャット → 判断役による依頼分解 → タスク生成 → UI 表示 までが動作する。
-> 準備/実装コンテナ・push・PR 作成・ウォッチページは Phase 2 / 3 で実装する（未実装）。
+> **現在の実装状況: Phase 1 + Phase 2（実機確認済み）**
+> チャット → 判断役による依頼分解 → タスク生成 → **準備/実装コンテナでローカル修正・commit** までが動作する。
+> push・PR 作成・ウォッチページは Phase 3 で実装予定（未実装）。
+> タスク実行（コンテナ起動）は `HERMES_EXECUTE_TASKS=true` で有効化する。
 
 ---
 
@@ -14,10 +15,10 @@
 
 | コンポーネント | 役割 | トークン |
 |---|---|---|
-| **Worker**（Laravel 本体） | チャット受付・コンテナ起動・状態管理・push/PR（Phase 3） | GitHub/composer/npm を保持 |
+| **Worker**（Laravel 本体） | チャット受付・参照リポジトリ同期・clone --local/ブランチ作成・コンテナ起動・状態管理・commit 検証・push/PR（Phase 3） | GitHub/composer/npm を保持 |
 | **判断役 / Planner**（使い捨てコンテナ） | 依頼をタスク配列(JSON)に分解 | GitHub等なし（Anthropic API へは通信） |
-| **準備 / Prepare**（使い捨てコンテナ・Phase 2） | clone・ブランチ作成・install | あり |
-| **実装役 / Coder**（使い捨てコンテナ・Phase 2） | コード修正・test/lint・commit | GitHub等なし（Anthropic API へは通信） |
+| **準備 / Prepare**（使い捨てコンテナ） | composer/npm install | あり（install 用） |
+| **実装役 / Coder**（使い捨てコンテナ） | コード修正・test/lint・commit・pr.md 書き出し | GitHub等なし（Anthropic API へは通信） |
 
 **セキュリティ原則**: 会社資産にアクセスできるトークンは AI コンテナに渡さない。
 Claude サブスク認証（`~/.claude`）だけは `:ro`（読み取り専用）でマウントする。
@@ -58,7 +59,7 @@ touch database/database.sqlite
 php artisan migrate --seed
 #   → ログイン用: test@example.com（パスワードは UserFactory のデフォルト "password"）
 
-# 7. 判断役の Docker イメージをビルド（base → planner）
+# 7. Docker イメージをビルド（base → planner → prepare → coder）
 ./docker/build.sh
 
 # 8. ~/.claude にサブスクログイン済みであることを確認
@@ -110,9 +111,15 @@ php artisan test --filter=PlannerTest
 npm run types:check
 ```
 
-手動確認の例: Chat で
+手動確認の例（分解のみ・Phase 1）: Chat で
 「app-server と frontend の型を Swagger に合わせて直して、admin-web に CSV 出力も追加して」
 と送ると、3 リポジトリ向けの 3 タスクに分解され、タスク一覧に表示される。
+
+実行まで通す（Phase 2）: `.env` に `HERMES_EXECUTE_TASKS=true` を設定し、`./docker/build.sh`
+でイメージを用意のうえ `php artisan queue:work` を起動する。タスクごとに
+参照リポジトリ同期 → `clone --local`＋ブランチ作成 → 準備コンテナ(install) →
+実装コンテナ(claude が修正・test・commit・`pr.md`) → Worker が新規 commit を検証、まで自動で進む。
+作業フォルダは `storage/app/work/{taskId}` に残る（push と PR 作成は Phase 3）。
 
 ---
 
@@ -120,12 +127,19 @@ npm run types:check
 
 | 変数 | 既定 | 説明 |
 |---|---|---|
-| `HERMES_EXECUTE_TASKS` | `false` | Phase 1 は false。true で実行パイプライン有効化（Phase 2） |
+| `HERMES_EXECUTE_TASKS` | `false` | true で実行パイプライン（準備→実装→commit 検証）を有効化 |
 | `HERMES_MAX_CONCURRENT_TASKS` | `2` | 同時実行コンテナ数の上限（サブスクのレート制限保護） |
 | `HERMES_PLANNER_HISTORY_LIMIT` | `10` | 判断役に渡す直近会話履歴の件数 |
 | `HERMES_DEFAULT_REPOSITORY` | （未設定） | 分解失敗時のフォールバック先リポジトリ名 |
-| `HERMES_CLAUDE_HOME` | `$HOME/.claude` | コンテナに `:ro` マウントするサブスク認証ディレクトリ |
+| `HERMES_CLAUDE_HOME` | `$HOME/.claude` | サブスク認証の在りか（Linux はこの配下の `.credentials.json`） |
+| `HERMES_CLAUDE_KEYCHAIN_SERVICE` | `Claude Code-credentials` | macOS の Keychain サービス名 |
 | `HERMES_AI_NETWORK` | （未設定=default bridge） | AI コンテナの `--network`。将来 Anthropic API のみ許可するネットワークに絞る用 |
+| `HERMES_REPOS_PATH` | `storage/app/repos` | 参照リポジトリ本体の置き場（`/repos/{name}`） |
+| `HERMES_WORK_PATH` | `storage/app/work` | タスクごとの作業フォルダ |
+| `HERMES_GIT_USER_NAME` / `_EMAIL` | `Hermes Bot` / … | commit 作者 |
+| `HERMES_BRANCH_PREFIX` | `feature/hermes-` | 作業ブランチ名の接頭辞 |
+| `HERMES_GITHUB_TOKEN` / `HERMES_COMPOSER_AUTH` / `HERMES_NPM_TOKEN` | （未設定） | 準備コンテナにのみ渡す install 用トークン（AI コンテナには渡さない） |
+| `HERMES_MAX_RETRIES` | `2` | 失敗タスクの自動リトライ上限（エラーログをプロンプトに追記して再試行） |
 | `HERMES_DOCKER_BINARY` | `docker` | docker 実行バイナリ |
 
 ---
@@ -133,15 +147,20 @@ npm run types:check
 ## ディレクトリ構成（主要）
 
 ```
-app/Enums/            TaskStatus, MessageRole, LogStream
-app/Models/           Conversation, Message, Repository, Task, TaskLog
-app/Services/Docker/  DockerRunner, DockerRunSpec, Mount, ContainerResult
-app/Services/Planner/ PlannerService, PlannerPromptBuilder, PlannedTask
-app/Jobs/             RunPlannerJob, ProcessTaskJob（Phase 1 では実行スキップ）
-app/Http/Controllers/ ChatController, RepositoryController
-app/Support/          TaskStateMachine
-resources/js/pages/   chat/index.tsx, repositories/index.tsx
-docker/               base/, planner/（+ prepare/, coder/ は Phase 2 stub）, build.sh
+app/Enums/             TaskStatus, MessageRole, LogStream
+app/Models/            Conversation, Message, Repository, Task, TaskLog
+app/Services/Docker/   DockerRunner, DockerRunSpec, Mount, ContainerResult
+app/Services/Planner/  PlannerService, PlannerPromptBuilder, PlannedTask
+app/Services/Claude/   ClaudeCredentials（mac=Keychain / Linux=ファイル）
+app/Services/Git/      ReferenceRepoManager（/repos の sync）
+app/Services/Workspace/ WorkspaceManager（clone --local・branch・commit 検証）
+app/Services/Task/     ContainerSpecFactory, CoderPromptBuilder
+app/Jobs/              RunPlannerJob, ProcessTaskJob, Middleware/LimitTaskConcurrency
+app/Http/Controllers/  ChatController, RepositoryController
+app/Support/           TaskStateMachine
+resources/js/pages/    chat/index.tsx, repositories/index.tsx
+docker/                base/, planner/, prepare/, coder/, build.sh
+docs/                  implementation-plan.md（計画書）
 ```
 
 ---
@@ -149,7 +168,8 @@ docker/               base/, planner/（+ prepare/, coder/ は Phase 2 stub）, 
 ## ロードマップ
 
 - **Phase 1（実装済み）**: チャット・判断役による分解・タスク生成・UI 表示
-- **Phase 2**: 準備/実装コンテナ・参照リポジトリ方式の clone・ローカル git・テスト実行
-- **Phase 3**: Worker による push・GitHub API での PR 作成・ウォッチページ・リトライ/タイムアウト
+- **Phase 2（実装済み）**: 参照リポジトリ同期・clone --local/ブランチ作成・準備コンテナ(install)・実装コンテナ(claude で修正/test/commit/pr.md)・commit 検証・同時実行上限・自動リトライ
+- **Phase 3（未実装）**: Worker による push・GitHub API での PR 作成・ウォッチページ・タイムアウト
 
 > 本番想定は WSL。開発は macOS でも可（Docker/PHP/Node が動けば同様に動作する）。
+> 詳細な設計は [docs/implementation-plan.md](docs/implementation-plan.md) を参照。

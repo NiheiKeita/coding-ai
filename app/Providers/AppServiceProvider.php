@@ -4,7 +4,9 @@ namespace App\Providers;
 
 use App\Services\Claude\ClaudeCredentials;
 use App\Services\Docker\DockerRunner;
+use App\Services\Git\ReferenceRepoManager;
 use App\Services\Planner\PlannerPromptBuilder;
+use App\Services\Workspace\WorkspaceManager;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +31,15 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(ClaudeCredentials::class, fn () => new ClaudeCredentials(
             claudeHome: config('hermes.docker.claude_home'),
             keychainService: config('hermes.docker.claude_keychain_service'),
+        ));
+
+        $this->app->singleton(ReferenceRepoManager::class, fn () => new ReferenceRepoManager(
+            reposPath: config('hermes.paths.repos'),
+            githubToken: config('hermes.tokens.github'),
+        ));
+
+        $this->app->singleton(WorkspaceManager::class, fn () => new WorkspaceManager(
+            workPath: config('hermes.paths.work'),
         ));
     }
 

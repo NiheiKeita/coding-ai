@@ -71,12 +71,50 @@ return [
         // セキュリティの肝は「GitHub 等のトークンを渡さないこと」であり、ネットワーク全遮断ではない。
         'ai_network' => env('HERMES_AI_NETWORK'),
 
-        // 判断役コンテナのタイムアウト（秒）
+        // 各コンテナのタイムアウト（秒）
         'planner_timeout' => (int) env('HERMES_PLANNER_TIMEOUT', 180),
+        'prepare_timeout' => (int) env('HERMES_PREPARE_TIMEOUT', 600),
+        'coder_timeout' => (int) env('HERMES_CODER_TIMEOUT', 1800),
 
         // リソース上限
         'memory' => env('HERMES_DOCKER_MEMORY', '2g'),
         'cpus' => env('HERMES_DOCKER_CPUS', '2'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | ホスト側パス（Phase 2）
+    |--------------------------------------------------------------------------
+    | repos: 参照リポジトリの本体置き場（/repos/{name}）
+    | work:  タスクごとの使い捨て作業フォルダ（/tmp/work-{taskId} 相当）
+    */
+    'paths' => [
+        'repos' => env('HERMES_REPOS_PATH', storage_path('app/repos')),
+        'work' => env('HERMES_WORK_PATH', storage_path('app/work')),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | git commit 設定（実装コンテナでの commit 作者）
+    |--------------------------------------------------------------------------
+    */
+    'git' => [
+        'user_name' => env('HERMES_GIT_USER_NAME', 'Hermes Bot'),
+        'user_email' => env('HERMES_GIT_USER_EMAIL', 'hermes@example.com'),
+        'branch_prefix' => env('HERMES_BRANCH_PREFIX', 'feature/hermes-'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | トークン（準備コンテナにのみ env で注入。AI コンテナには渡さない）
+    |--------------------------------------------------------------------------
+    | composer/npm install で private 依存を解決するために使う。
+    | public/ローカルのみのリポジトリでは未設定でよい。
+    */
+    'tokens' => [
+        'github' => env('HERMES_GITHUB_TOKEN'),
+        'composer_auth' => env('HERMES_COMPOSER_AUTH'),
+        'npm_token' => env('HERMES_NPM_TOKEN'),
     ],
 
     /*
