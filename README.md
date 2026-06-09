@@ -182,4 +182,4 @@ docs/                  implementation-plan.md（計画書）
 - **今後**: PR レビュー対応（追いコミット）・判断役の承認フロー/学習メモリ・SSE/WebSocket 化・Slack/Teams 通知・AI コンテナのネットワーク絞り込み・GitHub App 化 ほか（[docs/implementation-plan.md](docs/implementation-plan.md) 参照）
 
 > 本番想定は WSL。開発は macOS でも可（Docker/PHP/Node が動けば同様に動作する）。
-> 詳細な設計は [docs/implementation-plan.md](docs/implementation-plan.md) を参照。
+> 詳細な設計は [docs/implementation-plan.md](docs/implementation-plan.md)、画面一覧は [docs/screens.md](docs/screens.md) を参照。
