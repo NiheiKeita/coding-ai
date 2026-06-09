@@ -15,9 +15,9 @@
 | コンポーネント | 役割 | トークン |
 |---|---|---|
 | **Worker**（Laravel 本体） | チャット受付・コンテナ起動・状態管理・push/PR（Phase 3） | GitHub/composer/npm を保持 |
-| **判断役 / Planner**（使い捨てコンテナ） | 依頼をタスク配列(JSON)に分解 | なし（`--network none`） |
+| **判断役 / Planner**（使い捨てコンテナ） | 依頼をタスク配列(JSON)に分解 | GitHub等なし（Anthropic API へは通信） |
 | **準備 / Prepare**（使い捨てコンテナ・Phase 2） | clone・ブランチ作成・install | あり |
-| **実装役 / Coder**（使い捨てコンテナ・Phase 2） | コード修正・test/lint・commit | なし（`--network none`） |
+| **実装役 / Coder**（使い捨てコンテナ・Phase 2） | コード修正・test/lint・commit | GitHub等なし（Anthropic API へは通信） |
 
 **セキュリティ原則**: 会社資産にアクセスできるトークンは AI コンテナに渡さない。
 Claude サブスク認証（`~/.claude`）だけは `:ro`（読み取り専用）でマウントする。
@@ -66,6 +66,20 @@ php artisan migrate --seed
 ls ~/.claude
 ```
 
+> **判断役コンテナの認証について（macOS / WSL 両対応・実機確認済み）**
+> 判断役/実装役コンテナは非 root ユーザー（`node`）で `claude` を実行する
+> （`--dangerously-skip-permissions` は root では使えないため）。
+> Claude サブスク認証は Worker が **プラットフォーム差を吸収して** コンテナへ渡す
+> （[ClaudeCredentials.php](app/Services/Claude/ClaudeCredentials.php)）。GitHub 等のトークンは渡さない。
+> - **WSL / Linux**: `~/.claude/.credentials.json` をファイルから読む。
+> - **macOS**: 認証トークンは Keychain に保存されるため
+>   `security find-generic-password -s "Claude Code-credentials"` で取り出す。
+>   初回は `php`/キューワーカーに対しキーチェーンアクセスの許可ダイアログが出ることがある
+>   → 「常に許可」を選ぶ。サービス名が異なる場合は `HERMES_CLAUDE_KEYCHAIN_SERVICE` で変更可能。
+>
+> どちらの OS でも、取り出した認証は実行のたびに使い捨ての入力ディレクトリ（`:ro`）経由で
+> コンテナへ渡り、コンテナ内 `$HOME/.claude` に展開される。実行後に破棄される。
+
 ### 起動（開発時は 3 つのプロセスを並行起動）
 
 ```bash
@@ -111,6 +125,7 @@ npm run types:check
 | `HERMES_PLANNER_HISTORY_LIMIT` | `10` | 判断役に渡す直近会話履歴の件数 |
 | `HERMES_DEFAULT_REPOSITORY` | （未設定） | 分解失敗時のフォールバック先リポジトリ名 |
 | `HERMES_CLAUDE_HOME` | `$HOME/.claude` | コンテナに `:ro` マウントするサブスク認証ディレクトリ |
+| `HERMES_AI_NETWORK` | （未設定=default bridge） | AI コンテナの `--network`。将来 Anthropic API のみ許可するネットワークに絞る用 |
 | `HERMES_DOCKER_BINARY` | `docker` | docker 実行バイナリ |
 
 ---

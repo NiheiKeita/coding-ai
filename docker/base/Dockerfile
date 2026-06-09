@@ -14,7 +14,10 @@ RUN apt-get update \
 # CLI は `claude` として呼び出す。
 RUN npm install -g @anthropic-ai/claude-code
 
-# claude は $HOME/.claude を読む。root 実行なので /root/.claude にマウントする。
-ENV HOME=/root
-
-WORKDIR /work
+# claude は --dangerously-skip-permissions を root で使えないため、非 root ユーザーで実行する。
+# node:20 イメージに同梱の node ユーザー（uid 1000）を再利用する。
+# claude は $HOME/.claude（認証）と $HOME/.claude.json（設定）を読む。
+# Worker は ~/.claude を /home/node/.claude へ :ro マウントする。
+USER node
+ENV HOME=/home/node
+WORKDIR /home/node

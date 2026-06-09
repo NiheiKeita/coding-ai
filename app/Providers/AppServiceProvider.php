@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Services\Claude\ClaudeCredentials;
 use App\Services\Docker\DockerRunner;
 use App\Services\Planner\PlannerPromptBuilder;
 use Carbon\CarbonImmutable;
@@ -23,6 +24,11 @@ class AppServiceProvider extends ServiceProvider
 
         $this->app->singleton(PlannerPromptBuilder::class, fn () => new PlannerPromptBuilder(
             historyLimit: config('hermes.planner_history_limit'),
+        ));
+
+        $this->app->singleton(ClaudeCredentials::class, fn () => new ClaudeCredentials(
+            claudeHome: config('hermes.docker.claude_home'),
+            keychainService: config('hermes.docker.claude_keychain_service'),
         ));
     }
 

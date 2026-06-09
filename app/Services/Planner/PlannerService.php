@@ -8,6 +8,7 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\Repository;
 use App\Models\Task;
+use App\Services\Claude\ClaudeCredentials;
 use App\Services\Docker\DockerRunner;
 use App\Services\Docker\DockerRunSpec;
 use App\Services\Docker\Mount;
@@ -23,6 +24,7 @@ class PlannerService
     public function __construct(
         private readonly DockerRunner $runner,
         private readonly PlannerPromptBuilder $promptBuilder,
+        private readonly ClaudeCredentials $credentials,
     ) {}
 
     /**
@@ -40,6 +42,14 @@ class PlannerService
         $inputDir = storage_path('app/planner/'.$batchId);
         File::ensureDirectoryExists($inputDir);
         File::put($inputDir.'/prompt.txt', $prompt);
+
+        // Claude サブスク認証をプラットフォーム差を吸収して input ディレクトリへ配置する。
+        // entrypoint がコンテナ内 $HOME/.claude へ展開する。
+        $creds = $this->credentials->resolve();
+        if ($creds !== null) {
+            File::put($inputDir.'/.credentials.json', $creds);
+            chmod($inputDir.'/.credentials.json', 0600);
+        }
 
         try {
             $spec = $this->buildSpec("hermes-planner-{$batchId}", $inputDir);
@@ -62,7 +72,9 @@ class PlannerService
     /**
      * 判断役コンテナの実行仕様を組み立てる。
      *
-     * セキュリティ不変条件: --network none / ~/.claude は :ro / GitHub トークンなし。
+     * セキュリティ不変条件: GitHub/composer/npm トークンを env に渡さない。
+     * 入力（プロンプト + Claude 認証）は /input へ :ro マウントのみ。
+     * 判断役は claude が Anthropic API に通信するためネットワークは必要（トークンを渡さないことが肝）。
      */
     public function buildSpec(string $name, string $hostInputDir): DockerRunSpec
     {
@@ -73,9 +85,9 @@ class PlannerService
             name: $name,
             mounts: [
                 new Mount($hostInputDir, '/input', readOnly: true),
-                new Mount($docker['claude_home'], $docker['claude_mount_target'], readOnly: true),
             ],
-            network: 'none',
+            network: $docker['ai_network'],
+            env: [],
             command: [],
             memory: $docker['memory'],
             cpus: $docker['cpus'],

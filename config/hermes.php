@@ -56,11 +56,20 @@ return [
         // docker 実行バイナリ
         'binary' => env('HERMES_DOCKER_BINARY', 'docker'),
 
-        // ~/.claude（サブスク認証）をマウントするホスト側パス
+        // ~/.claude（サブスク認証）のホスト側パス。
+        // Linux/WSL では配下の .credentials.json を直接読む。
         'claude_home' => env('HERMES_CLAUDE_HOME', env('HOME').'/.claude'),
 
-        // コンテナ内のマウント先（claude CLI が $HOME/.claude を読む）
-        'claude_mount_target' => env('HERMES_CLAUDE_MOUNT_TARGET', '/root/.claude'),
+        // macOS で認証トークンが保存される Keychain のサービス名。
+        // Linux/WSL では使用しない（.credentials.json を直接読む）。
+        'claude_keychain_service' => env('HERMES_CLAUDE_KEYCHAIN_SERVICE', 'Claude Code-credentials'),
+
+        // AI コンテナの --network 値。
+        // 判断役/実装役は claude が Anthropic API に通信するためネットワークが必要。
+        // 既定（null）は --network を付けず default bridge を使う。
+        // 将来的に Anthropic API のみ許可するカスタムネットワーク名をここに指定して egress を絞る。
+        // セキュリティの肝は「GitHub 等のトークンを渡さないこと」であり、ネットワーク全遮断ではない。
+        'ai_network' => env('HERMES_AI_NETWORK'),
 
         // 判断役コンテナのタイムアウト（秒）
         'planner_timeout' => (int) env('HERMES_PLANNER_TIMEOUT', 180),

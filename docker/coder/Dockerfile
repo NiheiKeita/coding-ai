@@ -1,6 +1,7 @@
 # Hermes 実装役（Coder）イメージ — Phase 2 で本実装
 # claude でコード修正 / test・lint / git add・commit を行う。
-# GitHub トークンは一切持たない。--network none で起動される。
+# GitHub/composer/npm トークンは一切持たない（push は Worker 側が担当）。
+# claude が Anthropic API に通信するためネットワークは有効。
 FROM hermes/base:latest
 
 # テスト/lint 実行のため PHP + Composer も同梱（リポジトリにより使用）

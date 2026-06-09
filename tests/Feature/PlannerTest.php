@@ -97,22 +97,26 @@ class PlannerTest extends TestCase
     {
         $spec = app(PlannerService::class)->buildSpec('hermes-planner-test', '/tmp/input');
 
-        // ネットワーク遮断
-        $this->assertSame('none', $spec->network);
-
-        // ~/.claude は読み取り専用でマウントされる
-        $claudeMount = collect($spec->mounts)
-            ->first(fn ($m) => str_contains($m->container, '.claude'));
-        $this->assertNotNull($claudeMount);
-        $this->assertTrue($claudeMount->readOnly);
-
-        // GitHub 系トークンが env に含まれていない
+        // セキュリティの肝: AI コンテナに GitHub/composer/npm トークンを一切渡さない
         $this->assertEmpty($spec->env);
 
-        // 生成される docker run 引数に --network none が含まれる
-        $args = $spec->toArguments();
-        $networkIndex = array_search('--network', $args, true);
-        $this->assertNotFalse($networkIndex);
-        $this->assertSame('none', $args[$networkIndex + 1]);
+        // 入力（プロンプト + Claude 認証）は /input へ読み取り専用でマウントされる
+        $inputMount = collect($spec->mounts)
+            ->first(fn ($m) => $m->container === '/input');
+        $this->assertNotNull($inputMount);
+        $this->assertTrue($inputMount->readOnly);
+
+        // 余計な書き込み可能マウントや host トークンのマウントが無い
+        $this->assertCount(1, $spec->mounts);
+    }
+
+    public function test_planner_can_reach_network_for_anthropic_api(): void
+    {
+        // 判断役は claude が Anthropic API に通信するため、ネットワークを遮断しない。
+        // 既定では --network を付けず default bridge を使う。
+        $spec = app(PlannerService::class)->buildSpec('hermes-planner-test', '/tmp/input');
+
+        $this->assertNotSame('none', $spec->network);
+        $this->assertNotContains('none', $spec->toArguments());
     }
 }
